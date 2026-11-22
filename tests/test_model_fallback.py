@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent import graph
@@ -251,7 +251,7 @@ def test_assistant_switches_to_next_model(failure, monkeypatch):
 
 def test_vision_model_does_not_use_text_fallbacks(monkeypatch):
     monkeypatch.setattr(graph, "build_system_prompt", lambda: "system")
-    monkeypatch.setattr(graph, "get_vision_model_name", lambda: "vision-model")
+    monkeypatch.setattr(graph, "get_vision_model_candidates", lambda: ["vision-model"])
     monkeypatch.setattr(graph, "get_text_model_candidates", lambda: ["text-a", "text-b"])
     monkeypatch.setattr(graph, "_get_max_tokens", lambda _name, default: int(default))
     monkeypatch.setattr(graph, "emit_tool_event", lambda *_args, **_kwargs: None)
@@ -277,3 +277,115 @@ def test_vision_model_does_not_use_text_fallbacks(monkeypatch):
     )
     assert selected_models == ["vision-model"]
     assert "rate limit" in result["messages"][0].content.lower()
+
+
+def test_vision_model_candidates_include_default_fallback(monkeypatch):
+    monkeypatch.setattr(graph, "get_vision_model_name", lambda: "primary-vision-model")
+    monkeypatch.delenv("GROQ_VISION_FALLBACK_MODELS", raising=False)
+
+    assert graph.get_vision_model_candidates() == [
+        "primary-vision-model",
+        "qwen/qwen3.8-27b",
+    ]
+
+
+def test_vision_model_falls_back_when_primary_is_unavailable(monkeypatch):
+    monkeypatch.setattr(graph, "build_system_prompt", lambda: "system")
+    monkeypatch.setattr(
+        graph,
+        "get_vision_model_candidates",
+        lambda: ["retired-vision-model", "replacement-vision-model"],
+    )
+    monkeypatch.setattr(graph, "get_text_model_candidates", lambda: ["text-model"])
+    monkeypatch.setattr(graph, "_get_max_tokens", lambda _name, default: int(default))
+    monkeypatch.setattr(graph, "emit_tool_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(graph, "recover_tool_call", lambda *_args: None)
+    selected_models = []
+
+    class FakeRunnable:
+        def __init__(self, model):
+            self.model = model
+
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, _messages):
+            selected_models.append(self.model)
+            if self.model == "retired-vision-model":
+                raise ValueError(
+                    "404 model_not_found: model does not exist or you do not have access"
+                )
+            return SimpleNamespace(content="vision fallback answer")
+
+    monkeypatch.setattr(graph, "get_llm", FakeRunnable)
+
+    result = graph.assistant_node(
+        {
+            "messages": [
+                HumanMessage(
+                    content=[
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/png;base64,AA=="},
+                        }
+                    ]
+                )
+            ]
+        }
+    )
+
+    assert selected_models == ["retired-vision-model", "replacement-vision-model"]
+    assert result["messages"][0].content == "vision fallback answer"
+
+
+def test_summarized_image_does_not_route_text_turn_to_vision_model(
+    monkeypatch,
+):
+    monkeypatch.setattr(graph, "build_system_prompt", lambda: "system")
+    monkeypatch.setattr(graph, "get_vision_model_candidates", lambda: ["vision-model"])
+    monkeypatch.setattr(graph, "get_text_model_candidates", lambda: ["text-model"])
+    monkeypatch.setattr(graph, "_get_max_tokens", lambda _name, default: int(default))
+    monkeypatch.setattr(graph, "emit_tool_event", lambda *_args, **_kwargs: None)
+
+    older_image = HumanMessage(
+        content=[
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/jpeg;base64,AA=="},
+            }
+        ]
+    )
+    current_question = HumanMessage(content="What should I do next?")
+    monkeypatch.setattr(
+        graph,
+        "_get_conversation_context_messages",
+        lambda _state: [current_question],
+    )
+    selected_models = []
+    sent_messages = []
+
+    class FakeRunnable:
+        def __init__(self, model):
+            self.model = model
+
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, messages):
+            selected_models.append(self.model)
+            sent_messages.extend(messages)
+            return AIMessage(content="Please reattach the earlier image.")
+
+    monkeypatch.setattr(graph, "get_llm", FakeRunnable)
+
+    result = graph.assistant_node({
+        "messages": [older_image, AIMessage(content="Earlier reply."), current_question]
+    })
+
+    assert selected_models == ["text-model"]
+    assert any(
+        isinstance(message, SystemMessage)
+        and "ask the user to attach the relevant image again" in message.content
+        for message in sent_messages
+    )
+    assert result["messages"][0].content == "Please reattach the earlier image."

@@ -79,12 +79,16 @@ def test_api_serves_configured_prompt_limit(monkeypatch):
     import api.main as api_main
 
     monkeypatch.setattr(api_main, "MAX_PROMPT_CHARS", 12000)
+    monkeypatch.setattr(api_main, "MAX_IMAGE_MB", 12.5)
 
     with TestClient(api_main.app) as client:
         response = client.get("/config/limits")
 
     assert response.status_code == 200
-    assert response.json() == {"max_prompt_chars": 12000}
+    assert response.json() == {
+        "max_prompt_chars": 12000,
+        "max_image_mb": 12.5,
+    }
 
 
 @pytest.mark.parametrize(

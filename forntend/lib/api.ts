@@ -22,7 +22,9 @@ import { getStoredToken } from "./useAuth";
 
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const PUBLIC_LIMIT_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 8_000];
+const PUBLIC_LIMIT_RETRY_DELAYS_MS = [
+  1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000, 8_000,
+];
 
 /**
  * Fired whenever any request comes back 401 (expired/invalid session),
@@ -69,17 +71,29 @@ function toThreadSummary(dto: ThreadSummaryDTO): ThreadSummary {
 export async function getPublicLimits(
   signal?: AbortSignal,
 ): Promise<PublicLimitsDTO> {
+  if (
+    process.env.NODE_ENV === "production" &&
+    !process.env.NEXT_PUBLIC_API_URL?.trim()
+  ) {
+    throw new Error(
+      "Backend URL is not configured. Set NEXT_PUBLIC_API_URL to your deployed backend URL and rebuild the frontend.",
+    );
+  }
+
   for (let attempt = 0; ; attempt += 1) {
     try {
       const res = await fetch(`${API_BASE_URL}/config/limits`, { signal });
       const limits = await handleJsonResponse<PublicLimitsDTO>(res);
+      const maxImageMb = limits.max_image_mb ?? 10;
       if (
         !Number.isSafeInteger(limits.max_prompt_chars) ||
-        limits.max_prompt_chars <= 0
+        limits.max_prompt_chars <= 0 ||
+        !Number.isFinite(maxImageMb) ||
+        maxImageMb <= 0
       ) {
-        throw new Error("The server returned an invalid message limit.");
+        throw new Error("The server returned invalid message or image limits.");
       }
-      return limits;
+      return { ...limits, max_image_mb: maxImageMb };
     } catch (error) {
       if (signal?.aborted) {
         throw error;

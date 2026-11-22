@@ -144,28 +144,58 @@ export default function HomePage() {
   }, [handleUnauthorized]);
 
   const [maxPromptChars, setMaxPromptChars] = useState<number | null>(null);
+  const [maxImageMb, setMaxImageMb] = useState(10);
   const [limitsLoading, setLimitsLoading] = useState(true);
   const [limitsError, setLimitsError] = useState<string | null>(null);
+  const limitsRequestFailedRef = useRef(false);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void getPublicLimits(controller.signal)
-      .then(({ max_prompt_chars }) => setMaxPromptChars(max_prompt_chars))
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          const message =
-            error instanceof Error ? error.message : "";
-          setLimitsError(
-            message === "Failed to fetch"
-              ? "Could not connect to the backend to load message limits."
-              : message || "Could not load message limits.",
-          );
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLimitsLoading(false);
-      });
-    return () => controller.abort();
+    let controller = new AbortController();
+    const loadLimits = () => {
+      controller.abort();
+      controller = new AbortController();
+      const requestSignal = controller.signal;
+      limitsRequestFailedRef.current = false;
+      setLimitsLoading(true);
+      setLimitsError(null);
+      void getPublicLimits(requestSignal)
+        .then(({ max_prompt_chars, max_image_mb }) => {
+          setMaxPromptChars(max_prompt_chars);
+          setMaxImageMb(max_image_mb);
+        })
+        .catch((error: unknown) => {
+          if (!requestSignal.aborted) {
+            limitsRequestFailedRef.current = true;
+            const message =
+              error instanceof Error ? error.message : "";
+            setLimitsError(
+              message === "Failed to fetch"
+                ? "Could not connect to the backend to load message limits. Check that the backend is running and NEXT_PUBLIC_API_URL points to it; a sleeping backend may need time to start."
+                : message || "Could not load message limits.",
+            );
+          }
+        })
+        .finally(() => {
+          if (!requestSignal.aborted) setLimitsLoading(false);
+        });
+    };
+    const retryLimitsWhenAvailable = () => {
+      if (
+        limitsRequestFailedRef.current &&
+        document.visibilityState === "visible"
+      ) {
+        loadLimits();
+      }
+    };
+
+    loadLimits();
+    window.addEventListener("focus", retryLimitsWhenAvailable);
+    window.addEventListener("online", retryLimitsWhenAvailable);
+    return () => {
+      window.removeEventListener("focus", retryLimitsWhenAvailable);
+      window.removeEventListener("online", retryLimitsWhenAvailable);
+      controller.abort();
+    };
   }, []);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -632,6 +662,7 @@ export default function HomePage() {
                 imageAttachments={imageAttachments}
                 onAddImages={addImageAttachments}
                 onRemoveImageAttachment={removeImageAttachment}
+                maxImageMb={maxImageMb}
                 isRecording={isRecording}
                 isTranscribing={isTranscribing}
                 onStartRecording={startRecording}
@@ -851,6 +882,7 @@ export default function HomePage() {
                 imageAttachments={imageAttachments}
                 onAddImages={addImageAttachments}
                 onRemoveImageAttachment={removeImageAttachment}
+                maxImageMb={maxImageMb}
                 isRecording={isRecording}
                 isTranscribing={isTranscribing}
                 onStartRecording={startRecording}

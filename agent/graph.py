@@ -134,6 +134,28 @@ def get_vision_model_name() -> str:
     return get_required_env("GROQ_VISION_MODEL")
 
 
+def get_vision_model_fallbacks() -> list[str]:
+    """Return vision-capable models to try after the configured model fails."""
+    raw_models = get_env(
+        "GROQ_VISION_FALLBACK_MODELS",
+        "qwen/qwen3.8-27b",
+    )
+    models = list(dict.fromkeys(
+        model.strip() for model in (raw_models or "").split(",") if model.strip()
+    ))
+    if len(models) > 5:
+        raise RuntimeError(
+            "GROQ_VISION_FALLBACK_MODELS may contain at most 5 model IDs."
+        )
+    return models
+
+
+def get_vision_model_candidates() -> list[str]:
+    """Return the primary vision model followed by distinct fallback models."""
+    primary = get_vision_model_name()
+    return list(dict.fromkeys([primary, *get_vision_model_fallbacks()]))
+
+
 # ============================================================
 # LANGGRAPH CHECKPOINT DATABASE
 #
@@ -456,6 +478,19 @@ def _get_conversation_context_messages(
     return context
 
 
+def _contains_user_image(messages: list[BaseMessage]) -> bool:
+    return any(
+        isinstance(message, HumanMessage)
+        and isinstance(message.content, list)
+        and any(
+            isinstance(block, dict)
+            and block.get("type") in {"image", "image_url"}
+            for block in message.content
+        )
+        for message in messages
+    )
+
+
 @lru_cache(maxsize=2)
 def get_llm(model_name: str | None = None) -> ChatGroq:
     """Create a Groq LLM for the requested workload."""
@@ -470,7 +505,10 @@ def get_llm(model_name: str | None = None) -> ChatGroq:
 
     # Vision requests get their own cap since vision-capable models are
     # frequently on stricter/shared-tier OTPM limits than the main text model.
-    is_vision_model = selected_model == get_env("GROQ_VISION_MODEL")
+    is_vision_model = (
+        selected_model == get_env("GROQ_VISION_MODEL")
+        or selected_model in get_vision_model_fallbacks()
+    )
 
     max_tokens = _get_max_tokens(
         "GROQ_VISION_MAX_TOKENS" if is_vision_model else "GROQ_MAX_TOKENS",
@@ -495,7 +533,7 @@ def get_llm_with_tools(use_vision: bool = False):
     """Return the appropriate Groq model with the existing tools bound."""
 
     if use_vision:
-        model_name = get_vision_model_name()
+        model_name = get_vision_model_candidates()[0]
     else:
         model_name = get_text_model_candidates()[0]
     return get_llm(model_name).bind_tools(TOOLS)
@@ -728,29 +766,30 @@ def assistant_node(
         content=build_system_prompt()
     )
 
-    messages = [
-        system_message,
-        *_get_conversation_context_messages(state),
-    ]
-
-    use_vision = any(
-        isinstance(message, HumanMessage)
-        and isinstance(message.content, list)
-        and any(
-            isinstance(block, dict)
-            and block.get("type") == "image_url"
-            for block in message.content
+    context_messages = _get_conversation_context_messages(state)
+    history_messages = state.get("messages", [])
+    context_has_image = _contains_user_image(context_messages)
+    messages = [system_message, *context_messages]
+    if _contains_user_image(history_messages) and not context_has_image:
+        messages.insert(
+            1,
+            SystemMessage(
+                content=(
+                    "Earlier image attachments are not included in the "
+                    "current context. Do not claim to see or analyze those "
+                    "images; ask the user to attach the relevant image again "
+                    "if their request depends on it."
+                )
+            ),
         )
-        for message in state["messages"]
-    )
 
     max_retries = _get_max_tokens("RATE_LIMIT_MAX_RETRIES", "2")
     max_wait_seconds = _get_max_tokens("RATE_LIMIT_MAX_WAIT_SECONDS", "60")
 
     try:
         text_models = (
-            [get_vision_model_name()]
-            if use_vision
+            get_vision_model_candidates()
+            if context_has_image
             else get_text_model_candidates()
         )
     except RuntimeError as exc:

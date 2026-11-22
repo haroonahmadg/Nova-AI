@@ -52,6 +52,7 @@ export type ThreadSummaryDTO = {
 
 export type PublicLimitsDTO = {
   max_prompt_chars: number;
+  max_image_mb: number;
 };
 
 export type LoginResponseDTO = {

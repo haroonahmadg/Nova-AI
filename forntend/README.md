@@ -20,8 +20,11 @@ npm run build
 ```
 
 On startup, the chat page requests the public `GET /config/limits` endpoint
-for the configured prompt-length limit. If this request fails, the UI reports
-the issue and leaves final validation to the API. Research mode is controlled
+for the configured prompt-length limit, retrying transient failures for up to
+about 47 seconds to cover a sleeping backend's cold start. If this request
+still fails, check that `NEXT_PUBLIC_API_URL` points to the backend (and
+redeploy the frontend after changing the Vercel setting); the UI leaves final
+validation to the API. Research mode is controlled
 by the Think toggle in standard chat and Codex. In Codex, research plans and
 returned source citations appear with the assistant response.
 

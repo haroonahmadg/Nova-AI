@@ -887,8 +887,11 @@ def health() -> dict[str, str]:
 
 
 @app.get("/config/limits")
-def public_limits() -> dict[str, int]:
-    return {"max_prompt_chars": MAX_PROMPT_CHARS}
+def public_limits() -> dict[str, int | float]:
+    return {
+        "max_prompt_chars": MAX_PROMPT_CHARS,
+        "max_image_mb": MAX_IMAGE_MB,
+    }
 
 
 # ============================================================

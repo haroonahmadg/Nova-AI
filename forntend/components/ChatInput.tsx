@@ -27,8 +27,9 @@ interface ChatInputProps {
   onAddFiles?: (files: File[]) => void;
   onRemoveAttachment?: (id: string) => void;
   imageAttachments?: ImageAttachment[];
-  onAddImages?: (files: File[]) => void;
+  onAddImages?: (files: File[]) => Promise<void> | void;
   onRemoveImageAttachment?: (id: string) => void;
+  maxImageMb?: number;
   isRecording?: boolean;
   isTranscribing?: boolean;
   onStartRecording?: () => void;
@@ -50,6 +51,7 @@ export function ChatInput({
   imageAttachments = [],
   onAddImages,
   onRemoveImageAttachment,
+  maxImageMb = 10,
   isRecording = false,
   isTranscribing = false,
   onStartRecording,
@@ -153,6 +155,8 @@ export function ChatInput({
   const handleImageChange = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     if (files.length > 0) {
+      setError(null);
+      const errorMessages: string[] = [];
       const maxImages = Number(
         process.env.NEXT_PUBLIC_MAX_IMAGES_PER_REQUEST ?? "3",
       );
@@ -161,9 +165,37 @@ export function ChatInput({
         : 3;
       const remaining = Math.max(0, allowedImages - imageAttachments.length);
       if (files.length > remaining) {
-        setError(`You can attach at most ${allowedImages} images per message.`);
+        errorMessages.push(
+          `You can attach at most ${allowedImages} images per message.`,
+        );
       }
-      if (remaining > 0) onAddImages?.(files.slice(0, remaining));
+      if (remaining > 0) {
+        const selectedFiles = files.slice(0, remaining);
+        const imageLimitMb =
+          Number.isFinite(maxImageMb) && maxImageMb > 0 ? maxImageMb : 10;
+        const maxImageBytes = imageLimitMb * 1024 * 1024;
+        const validFiles = selectedFiles.filter((file) => {
+          if (file.size <= maxImageBytes) return true;
+          errorMessages.push(
+            `Image "${file.name}" exceeds the ${imageLimitMb} MB limit.`,
+          );
+          return false;
+        });
+        if (validFiles.length > 0) {
+          void Promise.resolve(onAddImages?.(validFiles)).catch(
+            (error: unknown) => {
+              const message =
+                error instanceof Error
+                  ? error.message
+                  : "Could not read the selected image. Please try again.";
+              setError((current) =>
+                current ? `${current} ${message}` : message,
+              );
+            },
+          );
+        }
+      }
+      if (errorMessages.length > 0) setError(errorMessages.join(" "));
     }
     event.target.value = "";
   };

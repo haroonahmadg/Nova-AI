@@ -370,37 +370,59 @@ export function useChat() {
   // -------------------- Image attachments (vision) --------------------
 
   const addImageAttachment = useCallback((file: File): Promise<void> => {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const reader = new FileReader();
 
       reader.onload = () => {
-        const result = reader.result as string;
-        const commaIdx = result.indexOf(",");
-        const imageBytes = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+        let previewUrl: string | null = null;
+        try {
+          if (typeof reader.result !== "string") {
+            reject(new Error(`Could not read image "${file.name}".`));
+            return;
+          }
+          const result = reader.result;
+          const commaIdx = result.indexOf(",");
+          const imageBytes = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+          const imagePreviewUrl = URL.createObjectURL(file);
+          previewUrl = imagePreviewUrl;
 
-        setImageAttachments((prev) => [
-          ...prev,
-          {
-            id: createAttachmentId("image"),
-            filename: file.name,
-            imageBytes,
-            imageType: file.type || "image/png",
-            previewUrl: URL.createObjectURL(file),
-          },
-        ]);
-        resolve();
+          setImageAttachments((prev) => [
+            ...prev,
+            {
+              id: createAttachmentId("image"),
+              filename: file.name,
+              imageBytes,
+              imageType: file.type || "image/png",
+              previewUrl: imagePreviewUrl,
+            },
+          ]);
+          resolve();
+        } catch {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          reject(new Error(`Could not prepare image "${file.name}". Please try again.`));
+        }
       };
 
-      reader.onerror = () => resolve();
+      reader.onerror = () => {
+        reject(new Error(`Could not read image "${file.name}". Please try again.`));
+      };
+      reader.onabort = () => {
+        reject(new Error(`Reading image "${file.name}" was cancelled.`));
+      };
       reader.readAsDataURL(file);
     });
   }, []);
 
   const addImageAttachments = useCallback(
     async (files: File[]) => {
-      const images = files.filter((f) => f.type.startsWith("image/"));
-      if (images.length === 0) return;
-      await Promise.all(images.map(addImageAttachment));
+      const invalidFiles = files.filter(
+        (file) => file.type && !file.type.startsWith("image/"),
+      );
+      if (invalidFiles.length > 0) {
+        throw new Error("Please select image files only.");
+      }
+      if (files.length === 0) return;
+      await Promise.all(files.map(addImageAttachment));
     },
     [addImageAttachment],
   );
